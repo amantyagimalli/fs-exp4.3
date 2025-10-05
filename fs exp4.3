@@ -1,0 +1,156 @@
+// 🎟️ Concurrent Ticket Booking System with Seat Locking and Confirmation
+
+const express = require("express");
+const app = express();
+const PORT = 3000;
+
+app.use(express.json());
+
+// Configuration
+const DEFAULT_LOCK_DURATION = 60 * 1000; // 1 minute (in ms)
+const TOTAL_SEATS = 10;
+
+// In-memory seat storage
+let seats = [];
+
+// Initialize seats
+for (let i = 1; i <= TOTAL_SEATS; i++) {
+  seats.push({
+    id: i,
+    status: "available", // available | locked | booked
+    lockedBy: null,
+    lockExpiresAt: null,
+    bookedBy: null,
+    timer: null
+  });
+}
+
+// Utility: find seat
+function getSeat(id) {
+  return seats.find((s) => s.id === parseInt(id));
+}
+
+// Utility: unlock expired seat
+function releaseLock(seat) {
+  if (seat.timer) clearTimeout(seat.timer);
+  seat.status = "available";
+  seat.lockedBy = null;
+  seat.lockExpiresAt = null;
+  seat.timer = null;
+}
+
+// ✅ 1. View all seats
+app.get("/seats", (req, res) => {
+  res.json({ message: "All Seats", data: seats });
+});
+
+// ✅ 2. Lock a seat
+app.post("/seats/:id/lock", (req, res) => {
+  const seat = getSeat(req.params.id);
+  const { userId } = req.body;
+
+  if (!seat) return res.status(404).json({ error: "Seat not found" });
+  if (!userId) return res.status(400).json({ error: "userId is required" });
+
+  // Already booked
+  if (seat.status === "booked") {
+    return res.status(409).json({ error: "Seat already booked" });
+  }
+
+  // Already locked
+  if (seat.status === "locked") {
+    if (seat.lockedBy === userId) {
+      return res.json({ message: "Seat already locked by you", seat });
+    } else {
+      return res.status(409).json({
+        error: "Seat already locked by another user",
+        lockedBy: seat.lockedBy,
+      });
+    }
+  }
+
+  // Lock the seat
+  seat.status = "locked";
+  seat.lockedBy = userId;
+  seat.lockExpiresAt = Date.now() + DEFAULT_LOCK_DURATION;
+
+  // Auto-release after timeout
+  seat.timer = setTimeout(() => {
+    if (seat.status === "locked") {
+      console.log(`Lock expired for seat ${seat.id}`);
+      releaseLock(seat);
+    }
+  }, DEFAULT_LOCK_DURATION);
+
+  res.json({
+    message: `Seat ${seat.id} locked successfully for 1 minute.`,
+    seat,
+  });
+});
+
+// ✅ 3. Confirm booking
+app.post("/seats/:id/confirm", (req, res) => {
+  const seat = getSeat(req.params.id);
+  const { userId } = req.body;
+
+  if (!seat) return res.status(404).json({ error: "Seat not found" });
+  if (!userId) return res.status(400).json({ error: "userId is required" });
+
+  // Must be locked
+  if (seat.status !== "locked") {
+    return res.status(409).json({ error: "Seat is not locked" });
+  }
+
+  // Must be locked by same user
+  if (seat.lockedBy !== userId) {
+    return res
+      .status(403)
+      .json({ error: "You do not own the lock for this seat" });
+  }
+
+  // Confirm booking
+  clearTimeout(seat.timer);
+  seat.status = "booked";
+  seat.bookedBy = userId;
+  seat.lockedBy = null;
+  seat.lockExpiresAt = null;
+  seat.timer = null;
+
+  res.json({
+    message: `Seat ${seat.id} booked successfully by ${userId}`,
+    seat,
+  });
+});
+
+// ✅ 4. Manually unlock a seat (optional)
+app.post("/seats/:id/unlock", (req, res) => {
+  const seat = getSeat(req.params.id);
+  const { userId } = req.body;
+
+  if (!seat) return res.status(404).json({ error: "Seat not found" });
+  if (seat.status !== "locked")
+    return res.status(409).json({ error: "Seat is not locked" });
+  if (seat.lockedBy !== userId)
+    return res
+      .status(403)
+      .json({ error: "You do not own this lock", lockedBy: seat.lockedBy });
+
+  releaseLock(seat);
+  res.json({ message: `Seat ${seat.id} unlocked successfully`, seat });
+});
+
+// ✅ 5. Reset all seats (for testing)
+app.post("/reset", (req, res) => {
+  seats.forEach((s) => releaseLock(s));
+  seats.forEach((s) => {
+    s.status = "available";
+    s.bookedBy = null;
+  });
+  res.json({ message: "All seats reset to available", seats });
+});
+
+// Start server
+app.listen(PORT, () => {
+  console.log(`🚀 Server running at http://localhost:${PORT}`);
+  console.log(`🎟️  Total Seats: ${TOTAL_SEATS}`);
+});
